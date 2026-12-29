@@ -70,6 +70,7 @@ int main() {
 
     // COPY DATA FROM HOST (CPU) TO DEVICE (GPU)
     // for reference, cudaMemcpy(destination, source, size, direction)
+    // notice there's no std::vector object on the GPU, because CUDA kernels can access raw arrays through pointers
     CUDA_CHECK(cudaMemcpy(device_left, host_left.data(), num_bytes, cudaMemcpyHostToDevice));  // host_left is the object, host_left.data() returns a float* pointing to the first element of the vector's array (the pointer itself)
     CUDA_CHECK(cudaMemcpy(device_right, host_right.data(), num_bytes, cudaMemcpyHostToDevice));
 
