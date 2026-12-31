@@ -31,7 +31,8 @@ struct DeviceTensor {
         for (std::size_t dim_size : shape) {
             num_elements *= dim_size;
         }
-        // allocate num_bytes() bytes of GPU memory, store the allocated memory address in device_data using &device_data
+        // allocate num_bytes() bytes of GPU memory, store the allocated m
+        // memory address in device_data using &device_data
         CUDA_CHECK(cudaMalloc(&device_data, num_bytes())); 
     }
 
