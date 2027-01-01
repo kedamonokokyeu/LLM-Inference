@@ -88,7 +88,7 @@ struct DeviceTensor {
     }
 };
 
-// we move instead of copy because copying GPU pointer would make two bojects that try to free the same memory (moving transfers ownership to only one object)
+// we move instead of copy because copying GPU pointer would make two objects that try to free the same memory (moving transfers ownership to only one object)
 
 // shortcuts for copying tensor data between CPU RAM and GPU VRAM
 inline DeviceTensor upload(const Tensor& host_tensor) {

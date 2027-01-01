@@ -17,6 +17,8 @@ Naive version of matrix multiplication.
 
 constexpr int kMatmulTileSize = 16;  // each block is 16 x 16 square of threads, so 256 threads
 
+// ----------------------------------------------- NAIVE IMPLEMENTATION
+
 // result[num_rows, num_cols] = left[num_rows, inner_dim] x right[inner_dim, num_cols]
 __global__ void matmul_naive_kernel(const float* left, const float* right, float* result, int num_rows, int inner_dim, int num_cols) {
     /*
@@ -36,10 +38,73 @@ __global__ void matmul_naive_kernel(const float* left, const float* right, float
     }
 }
 
-inline void matmul_into(const DeviceTensor& left, const DeviceTensor& right, DeviceTensor& result) {
+// ----------------------------------------------- SHARED MEMORY TILING
+
+__global__ void matmul_tiled_kernel(const float* left, const float* right, float* result, int num_rows, int inner_dim, int num_cols) {
     /*
-    Reuses an already allocated output tensor.
+    In the naive implementation, a 16 by 16 block would have each value of left (and right) read from slow global memory
+    by 16 different threads. This version loads each value into the on-chip shared memory so the 16 threads can reuse it. 
+    This results 
     */
+
+    // __shared__ tells CUDA to allocate the specified variables in shared memory
+    __shared__ float left_tile[kMatmulTileSize][kMatmulTileSize];
+    __shared__ float right_tile[kMatmulTileSize][kMatmulTileSize];
+
+    // position of the thread within the block, so each thread knows which values to load 
+    int local_col = threadIdx.x;
+    int local_row = threadIdx.y;
+
+    // position of the thread in the entire output matrix
+    int col = blockIdx.x * kMatmulTileSize + local_col;
+    int row = blockIdx.y * kMatmulTileSize + local_row;
+
+    float sum = 0.0f;
+
+    // rather than just inner_dim / kMatmulTileSize, the + kMatmulTileSize - 1 is to round up the # of tiles
+    int num_tiles = (inner_dim + kMatmulTileSize - 1) / kMatmulTileSize;
+
+    for (int tile = 0; tile < num_tiles; ++tile) { // looping through the tiles
+        // figuring out which values to load (each thread needs to know which values from the original matrices it should copy into shared memory)
+        int left_col = tile * kMatmulTileSize + local_col;
+        int right_row = tile * kMatmulTileSize + local_row;
+
+        // load values into shared memory, using the thread positions within the block (each block has its own shared memory)
+        // check whether the requested martix element exists --> if it exists, copy it into the tile --> otherwise store 0
+        left_tile[local_row][local_col] = (row < num_rows && left_col < inner_dim) ? left[row * inner_dim + left_col] : 0.0f;    // stores 16 x 16 section of left matrix
+        right_tile[local_row][local_col] = (right_row < inner_dim && col < num_cols) ? right[right_row * num_cols + col] : 0.0f; // stores 16 x 16 section of right matrix
+
+        __syncthreads(); // must wait until whole block has finished loading both tiles
+
+        // multiply using ONLY shared memory
+        for (int k = 0; k < kMatmulTileSize; ++k) {
+            sum += left_tile[local_row][k] * right_tile[k][local_col];
+        }
+
+        __syncthreads(); // after iteration, threads move on to the next tile, but that overwrites left_tile and right_tile, so all threads must be finished
+    }
+
+    // writing the result
+    if (row < num_rows && col < num_cols) {
+        result[row * num_cols + col] = sum; // row * num_cols + col turns 2D matrix position into an index in flat 1D array
+    }
+}
+
+
+// ------------------------------------ helpers
+/*
+This struct is the return data type for when you pass in three DeviceTensors (the left, right, and result).
+It tells whether this results in a valid matrix multiplication and also the number of blocks there are given a specific tile size.
+*/
+
+struct MatmulDims {
+    int num_rows;
+    int inner_dim;
+    int num_cols;
+};
+
+// validate shape wrapper
+inline MatmulDims check_matmul_shapes(const DeviceTensor& left, const DeviceTensor& right, const DeviceTensor& result) {
     if (left.shape.size() != 2 || right.shape.size() != 2) {
         throw std::invalid_argument("matmul needs 2D tensors");
     }
@@ -47,31 +112,51 @@ inline void matmul_into(const DeviceTensor& left, const DeviceTensor& right, Dev
         throw std::invalid_argument("matmul inner dimensions must match");
     }
     if (result.shape != std::vector<std::size_t>{left.shape[0], right.shape[1]}) {
-        throw std::invalid_argument("matmul result has the wrong shape");
+        throw std::invalid_argument("matmul result has wrong shape");
     }
-    int num_rows = static_cast<int>(left.shape[0]);
-    int inner_dim = static_cast<int>(left.shape[1]);
-    int num_cols = static_cast<int>(right.shape[1]);
+    // returning all dimensions needed for matmul (num_rows, inner_dim, num_cols)
+    return {
+        static_cast<int>(left.shape[0]),
+        static_cast<int>(left.shape[1]),
+        static_cast<int>(right.shape[1])
+    };
+}
 
-    // dim3 = CUDA type that stores integer in 3 dimensions (e.g., dim3 example(4, 3, 1))
-    // omitting arguments defaults those arguments to 1
-    // e.g., dim3 threads_per_block(16, 16) means "organize each block into 16 columns and 16 rows of threads"
+// dim3 = CUDA type that stores integer in 3 dimensions (e.g., dim3 example(4, 3, 1))
+// omitting arguments defaults those arguments to 1
+// e.g., dim3 threads_per_block(16, 16) means "organize each block into 16 columns and 16 rows of threads"
+inline dim3 matmul_num_blocks(const MatmulDims& dims) {
+    return dim3((dims.num_cols + kMatmulTileSize - 1) / kMatmulTileSize,
+                (dims.num_rows + kMatmulTileSize - 1) / kMatmulTileSize);
+}
+
+
+// ------------------------------ wrappers
+
+// reuses an already allocated tensor
+inline void matmul_naive_into(const DeviceTensor& left, const DeviceTensor& right, DeviceTensor& result) {
+    MatmulDims dims = check_matmul_shapes(left, right, result);
     dim3 threads_per_block(kMatmulTileSize, kMatmulTileSize);
-    dim3 num_blocks((num_cols + kMatmulTileSize - 1) / kMatmulTileSize,
-                    (num_rows + kMatmulTileSize - 1) / kMatmulTileSize);
+    matmul_naive_kernel<<<matmul_num_blocks(dims), threads_per_block>>>(
+        left.device_data, right.device_data, result.device_data, dims.num_rows, dims.inner_dim, dims.num_cols
+    );
+    CUDA_CHECK(cudaGetLastError());
+}
 
-    // result.device_data is a pointer to the already allocated GPU memory, and fills it in
-    matmul_naive_kernel<<<num_blocks, threads_per_block>>>(
-        left.device_data, right.device_data, result.device_data, num_rows, inner_dim, num_cols
+inline void matmul_tiled_into(const DeviceTensor& left, const DeviceTensor& right, DeviceTensor& result) {
+    MatmulDims dims = check_matmul_shapes(left, right, result);
+    dim3 threads_per_block(kMatmulTileSize, kMatmulTileSize);
+    matmul_tiled_kernel<<<matmul_num_blocks(dims), threads_per_block>>>(
+      left.device_data, right.device_data, result.device_data, dims.num_rows, dims.inner_dim, dims.num_cols
     );
     CUDA_CHECK(cudaGetLastError());
 }
 
 inline DeviceTensor matmul(const DeviceTensor& left, const DeviceTensor& right) {
     if (left.shape.size() != 2 || right.shape.size() != 2) {
-        throw std::invalid_argument("matmul needs 2D tensors"); // check before reading shape[1]
+        throw std::invalid_argument("matmul needs 2D tensors");
     }
-    DeviceTensor result({left.shape[0], right.shape[1]}); // result tensor that matmul_into can write into
-    matmul_into(left, right, result);
+    DeviceTensor result({left.shape[0], right.shape[1]}); // creating DeviceTensor to write into
+    matmul_tiled_into(left, right, result);
     return result;
 }

@@ -90,32 +90,33 @@ float max_abs_difference(const Tensor& expected, const Tensor& actual) {
     return max_difference;
 }
 
+void print_result(const char* name, float milliseconds, double flops, double cublas_gflops, float difference) {
+    double gflops = flops / (milliseconds * 1e6);  // ms -> s is 1e-3, FLOPS -> GFLOPS is 1e-9
+    std::printf("    %-6s: %9.3f ms  %8.1f GFLOPS  (%5.1f%% of cuBLAS, max diff %g)\n",
+                name, milliseconds, gflops, 100.0 * gflops / cublas_gflops, difference);
+}
+
 void benchmark_shape(cublasHandle_t handle, std::size_t num_rows, std::size_t inner_dim, std::size_t num_cols) {
-    DeviceTensor left = upload(make_test_matrix(num_rows, inner_dim, 1.0f)); // device tensor objects already allocate memory, now copying to GPU
+    DeviceTensor left = upload(make_test_matrix(num_rows, inner_dim, 1.0f));
     DeviceTensor right = upload(make_test_matrix(inner_dim, num_cols, 2.0f));
     DeviceTensor cublas_result({num_rows, num_cols});
     DeviceTensor naive_result({num_rows, num_cols});
+    DeviceTensor tiled_result({num_rows, num_cols});
 
     const int num_repeats = 10;
-
-    // create lambda containing matmul operation (either cuBLAS or naive)
-    // pass that lambda function into average_milliseconds, where the function becomes run_once()
-    // every time run_once() is called, the matrix multiplication operation completes
-    // the function returns avg. time in milliseconds, and that time is stored as cublas_ms
     float cublas_ms = average_milliseconds([&]() { cublas_matmul_into(handle, left, right, cublas_result); }, num_repeats);
-    float naive_ms = average_milliseconds([&]() { matmul_into(left, right, naive_result); }, num_repeats);
+    float naive_ms = average_milliseconds([&]() { matmul_naive_into(left, right, naive_result); }, num_repeats);
+    float tiled_ms = average_milliseconds([&]() { matmul_tiled_into(left, right, tiled_result); }, num_repeats);
 
-    // matmul does one multiply and one add per (row, col, k): 2 * M * N * K floating-point operations
+    // a matmul does one multiply and one add per (row, col, k): 2 * M * N * K floating-point operations
     double flops = 2.0 * num_rows * inner_dim * num_cols;
-    double cublas_gflops = flops / (cublas_ms * 1e6);  // ms -> s is 1e-3, FLOPS -> GFLOPS is 1e-9
-    double naive_gflops = flops / (naive_ms * 1e6);
+    double cublas_gflops = flops / (cublas_ms * 1e6);
 
-    float difference = max_abs_difference(download(cublas_result), download(naive_result));
-
+    Tensor cublas_host = download(cublas_result);
     std::printf("[%5zu x %4zu] x [%4zu x %4zu]\n", num_rows, inner_dim, inner_dim, num_cols);
     std::printf("    cuBLAS: %9.3f ms  %8.1f GFLOPS\n", cublas_ms, cublas_gflops);
-    std::printf("    naive : %9.3f ms  %8.1f GFLOPS  (%5.1f%% of cuBLAS, max diff %g)\n",
-                naive_ms, naive_gflops, 100.0 * naive_gflops / cublas_gflops, difference);
+    print_result("naive", naive_ms, flops, cublas_gflops, max_abs_difference(cublas_host, download(naive_result)));
+    print_result("tiled", tiled_ms, flops, cublas_gflops, max_abs_difference(cublas_host, download(tiled_result)));
 }
 
 int main() {

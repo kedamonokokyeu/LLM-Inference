@@ -17,23 +17,32 @@ Tensor make_test_matrix(std::size_t num_rows, std::size_t num_cols, float seed) 
     return matrix;
 }
 
-void check_matmul(std::size_t num_rows, std::size_t inner_dim, std::size_t num_cols) {
-    Tensor left = make_test_matrix(num_rows, inner_dim, 1.0f);
-    Tensor right = make_test_matrix(inner_dim, num_cols, 2.0f);
-
-    Tensor expected = matmul(left, right);                            // CPU
-
-    // run matmul(), the GPU version, after transferring both the left and right tensors to GPU (upload() returns DeviceTensors)
-    // then download the result from GPU to CPU
-    Tensor actual = download(matmul(upload(left), upload(right)));    
-
+float max_abs_difference(const Tensor& expected, const Tensor& actual) {
     float max_difference = 0.0f;
     for (std::size_t i = 0; i < expected.data.size(); ++i) {
         max_difference = std::max(max_difference, std::fabs(expected.data[i] - actual.data[i]));
     }
-    bool passed = max_difference < 1e-3f;
-    std::printf("[%zu x %zu] x [%zu x %zu]: max diff %g  %s\n",
-                num_rows, inner_dim, inner_dim, num_cols, max_difference, passed ? "PASS" : "FAIL");
+    return max_difference;
+}
+
+void check_matmul(std::size_t num_rows, std::size_t inner_dim, std::size_t num_cols) {
+    Tensor left = make_test_matrix(num_rows, inner_dim, 1.0f);
+    Tensor right = make_test_matrix(inner_dim, num_cols, 2.0f);
+    Tensor expected = matmul(left, right);  // CPU
+
+    DeviceTensor device_left = upload(left);
+    DeviceTensor device_right = upload(right);
+    DeviceTensor naive_result({num_rows, num_cols});
+    DeviceTensor tiled_result({num_rows, num_cols});
+    matmul_naive_into(device_left, device_right, naive_result);
+    matmul_tiled_into(device_left, device_right, tiled_result);
+
+    float naive_difference = max_abs_difference(expected, download(naive_result));
+    float tiled_difference = max_abs_difference(expected, download(tiled_result));
+    bool passed = naive_difference < 1e-3f && tiled_difference < 1e-3f;
+    std::printf("[%zu x %zu] x [%zu x %zu]: naive diff %g, tiled diff %g  %s\n",
+                num_rows, inner_dim, inner_dim, num_cols, naive_difference, tiled_difference,
+                passed ? "PASS" : "FAIL");
 }
 
 int main() {
