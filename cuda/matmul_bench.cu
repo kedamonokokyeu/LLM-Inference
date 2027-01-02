@@ -92,7 +92,7 @@ float max_abs_difference(const Tensor& expected, const Tensor& actual) {
 
 void print_result(const char* name, float milliseconds, double flops, double cublas_gflops, float difference) {
     double gflops = flops / (milliseconds * 1e6);  // ms -> s is 1e-3, FLOPS -> GFLOPS is 1e-9
-    std::printf("    %-6s: %9.3f ms  %8.1f GFLOPS  (%5.1f%% of cuBLAS, max diff %g)\n",
+    std::printf("    %-8s: %9.3f ms  %8.1f GFLOPS  (%5.1f%% of cuBLAS, max diff %g)\n",
                 name, milliseconds, gflops, 100.0 * gflops / cublas_gflops, difference);
 }
 
@@ -114,9 +114,13 @@ void benchmark_shape(cublasHandle_t handle, std::size_t num_rows, std::size_t in
 
     Tensor cublas_host = download(cublas_result);
     std::printf("[%5zu x %4zu] x [%4zu x %4zu]\n", num_rows, inner_dim, inner_dim, num_cols);
-    std::printf("    cuBLAS: %9.3f ms  %8.1f GFLOPS\n", cublas_ms, cublas_gflops);
+    std::printf("    cuBLAS  : %9.3f ms  %8.1f GFLOPS\n", cublas_ms, cublas_gflops);
     print_result("naive", naive_ms, flops, cublas_gflops, max_abs_difference(cublas_host, download(naive_result)));
     print_result("tiled", tiled_ms, flops, cublas_gflops, max_abs_difference(cublas_host, download(tiled_result)));
+
+    DeviceTensor register_result({num_rows, num_cols});
+    float register_ms = average_milliseconds([&]() { matmul_register_tiled_into(left, right, register_result); }, num_repeats);
+    print_result("register", register_ms, flops, cublas_gflops, max_abs_difference(cublas_host, download(register_result)));
 }
 
 int main() {

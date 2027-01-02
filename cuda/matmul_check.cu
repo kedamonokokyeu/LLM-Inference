@@ -39,9 +39,12 @@ void check_matmul(std::size_t num_rows, std::size_t inner_dim, std::size_t num_c
 
     float naive_difference = max_abs_difference(expected, download(naive_result));
     float tiled_difference = max_abs_difference(expected, download(tiled_result));
-    bool passed = naive_difference < 1e-3f && tiled_difference < 1e-3f;
-    std::printf("[%zu x %zu] x [%zu x %zu]: naive diff %g, tiled diff %g  %s\n",
-                num_rows, inner_dim, inner_dim, num_cols, naive_difference, tiled_difference,
+    DeviceTensor register_result({num_rows, num_cols});
+    matmul_register_tiled_into(device_left, device_right, register_result);
+    float register_difference = max_abs_difference(expected, download(register_result));
+    bool passed = naive_difference < 1e-3f && tiled_difference < 1e-3f && register_difference < 1e-3f;
+    std::printf("[%zu x %zu] x [%zu x %zu]: naive diff %g, tiled diff %g, register diff %g  %s\n",
+                num_rows, inner_dim, inner_dim, num_cols, naive_difference, tiled_difference, register_difference,
                 passed ? "PASS" : "FAIL");
 }
 
@@ -50,5 +53,6 @@ int main() {
     check_matmul(37, 53, 29);    // not multiples of 16: tests the bounds check
     check_matmul(5, 768, 2304);  // GPT-2 attention projection (c_attn)
     check_matmul(5, 768, 3072);  // GPT-2 MLP expand (c_fc)
+    check_matmul(130, 40, 50);   // more than 64 rows: tests several row blocks in the register version
     return 0;
 }
